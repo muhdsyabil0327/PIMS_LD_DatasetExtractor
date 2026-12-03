@@ -10,36 +10,90 @@ class Program
 {
     static void Main()
     {
-        Console.Title = "PIMS - LD Dataset Extraction Tool V2";
+        Console.Title = "PIMS - LD Dataset Extraction Tool V3";
 
         Console.WriteLine("======================================");
-        Console.WriteLine(" PIMS - LD DATASET EXTRACTION TOOL V2");
+        Console.WriteLine(" PIMS - LD DATASET EXTRACTION TOOL V3");
         Console.WriteLine("======================================");
         Console.WriteLine();
 
-        Console.Write("Enter local image folder path: ");
-        string rootPath = Console.ReadLine();
+        // STEP 1: SOURCE FOLDER
 
-        if (string.IsNullOrWhiteSpace(rootPath) ||
-            !Directory.Exists(rootPath))
+        Console.Write("Enter source image folder path: ");
+        string inputPath = Console.ReadLine();
+
+        if (string.IsNullOrWhiteSpace(inputPath) ||
+            !Directory.Exists(inputPath))
         {
-            Console.WriteLine("ERROR: Invalid folder path.");
+            Console.WriteLine("ERROR: Invalid source folder path.");
             Console.ReadLine();
             return;
         }
+
+        string sourceRoot = Path.GetFullPath(inputPath);
+
+        // STEP 2: DESTINATION FOLDER
+
+        string destinationRoot =
+            @"C:\PIMS\Dataset\LD_Ridge";
+
+        string reportFolder =
+            @"C:\PIMS\Reports";
+
+        string sourcePrefix =
+            sourceRoot.TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar
+            ) + Path.DirectorySeparatorChar;
+
+        string destinationFullPath =
+            Path.GetFullPath(destinationRoot);
+
+        // Prevent scanning the destination recursively.
+
+        if (destinationFullPath.Equals(
+                sourceRoot,
+                StringComparison.OrdinalIgnoreCase) ||
+            destinationFullPath.StartsWith(
+                sourcePrefix,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine();
+            Console.WriteLine(
+                "ERROR: Destination folder is inside source folder."
+            );
+            Console.WriteLine(
+                "Please use a separate source folder."
+            );
+            Console.ReadLine();
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(destinationRoot);
+            Directory.CreateDirectory(reportFolder);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("ERROR creating output folders:");
+            Console.WriteLine(ex.Message);
+            Console.ReadLine();
+            return;
+        }
+
+        // STEP 3: SCAN ALL SOURCE SUBFOLDERS
 
         List<string> imageFiles = new List<string>();
         List<string> folders = new List<string>();
 
         Stack<string> pendingFolders = new Stack<string>();
-        pendingFolders.Push(rootPath);
+        pendingFolders.Push(sourceRoot);
 
         int scanErrors = 0;
 
         Console.WriteLine();
-        Console.WriteLine("Scanning folders...");
-
-        // STEP 1: SCAN ALL SUBFOLDERS
+        Console.WriteLine("Scanning source folders...");
 
         while (pendingFolders.Count > 0)
         {
@@ -94,16 +148,27 @@ class Program
         Console.WriteLine("Scanning completed.");
         Console.WriteLine();
 
-        // STEP 2: PREPARE CSV INVENTORY
+        // STEP 4: PREPARE CSV REPORTS
 
-        List<string> csvRows = new List<string>();
+        List<string> inventoryRows =
+            new List<string>();
 
-        csvRows.Add(
+        inventoryRows.Add(
             "FileName,ImagePath,FileSizeKB,ModuleID," +
             "InspectionDate,InspectionTime," +
             "InspectionType,Channel,ProductionResult," +
             "Defect,ParseStatus"
         );
+
+        List<string> extractionRows =
+            new List<string>();
+
+        extractionRows.Add(
+            "FileName,SourcePath,DestinationPath," +
+            "FileSizeKB,CopyStatus,ErrorMessage"
+        );
+
+        // STEP 5: COUNTERS
 
         int totalImages = imageFiles.Count;
         int ldImages = 0;
@@ -112,7 +177,11 @@ class Program
         int unmatchedCount = 0;
         int nonLdCount = 0;
 
-        // STEP 3: FILENAME PATTERN
+        int copiedCount = 0;
+        int existingCount = 0;
+        int copyFailedCount = 0;
+
+        // STEP 6: FILENAME PATTERNS
 
         Regex ldPattern = new Regex(
             @"^(?<id>.+?)_(?<date>\d{8})_" +
@@ -128,7 +197,9 @@ class Program
             RegexOptions.IgnoreCase
         );
 
-        // STEP 4: PROCESS EACH PNG
+        // STEP 7: PROCESS IMAGES
+
+        Console.WriteLine("Processing images...");
 
         foreach (string imagePath in imageFiles)
         {
@@ -157,7 +228,8 @@ class Program
             }
             catch
             {
-                parseStatus = "FileAccessError";
+                // File size unavailable.
+                // Parsing and copy will still be attempted.
             }
 
             Match match =
@@ -168,8 +240,11 @@ class Program
                 moduleID = match.Groups["id"].Value;
                 inspectionType = "LD_Ridge";
 
-                string rawDate = match.Groups["date"].Value;
-                string rawTime = match.Groups["time"].Value;
+                string rawDate =
+                    match.Groups["date"].Value;
+
+                string rawTime =
+                    match.Groups["time"].Value;
 
                 DateTime parsedDate;
 
@@ -197,16 +272,95 @@ class Program
 
                     if (productionResult == "PASS")
                         passCount++;
+
                     else if (productionResult == "FAIL")
                         failCount++;
 
                     ldImages++;
                     parseStatus = "Matched";
+
+                    // STEP 8: COPY MATCHED LD IMAGE
+
+                    string relativePath =
+                        imagePath.Substring(sourcePrefix.Length);
+
+                    string destinationPath =
+                        Path.Combine(
+                            destinationRoot,
+                            relativePath
+                        );
+
+                    string copyStatus = "";
+                    string errorMessage = "";
+
+                    try
+                    {
+                        string destinationDirectory =
+                            Path.GetDirectoryName(destinationPath);
+
+                        Directory.CreateDirectory(
+                            destinationDirectory
+                        );
+
+                        if (File.Exists(destinationPath))
+                        {
+                            // Never overwrite existing files.
+
+                            copyStatus = "Skipped_AlreadyExists";
+                            existingCount++;
+
+                            errorMessage =
+                                "Destination file already exists. " +
+                                "Original destination was not overwritten.";
+                        }
+                        else
+                        {
+                            File.Copy(
+                                imagePath,
+                                destinationPath,
+                                false
+                            );
+
+                            copyStatus = "Copied";
+                            copiedCount++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        copyStatus = "CopyFailed";
+                        errorMessage = ex.Message;
+
+                        copyFailedCount++;
+                    }
+
+                    // STEP 9: EXTRACTION LOG
+
+                    string[] extractionFields = {
+                        fileName,
+                        imagePath,
+                        destinationPath,
+                        fileSizeKB.ToString(),
+                        copyStatus,
+                        errorMessage
+                    };
+
+                    extractionRows.Add(
+                        CreateCsvRow(extractionFields)
+                    );
                 }
                 else
                 {
                     parseStatus = "InvalidDateTime";
                     unmatchedCount++;
+
+                    AddSkippedExtraction(
+                        extractionRows,
+                        fileName,
+                        imagePath,
+                        fileSizeKB,
+                        "Skipped_Unparsed",
+                        "Invalid date or time in filename."
+                    );
                 }
             }
             else if (ldMarker.IsMatch(nameWithoutExtension))
@@ -214,16 +368,24 @@ class Program
                 inspectionType = "LD_Ridge";
                 parseStatus = "LD_Ridge_Unparsed";
                 unmatchedCount++;
+
+                AddSkippedExtraction(
+                    extractionRows,
+                    fileName,
+                    imagePath,
+                    fileSizeKB,
+                    "Skipped_Unparsed",
+                    "LD_Ridge filename did not match expected pattern."
+                );
             }
             else
             {
                 nonLdCount++;
             }
 
-            // STEP 5: CREATE CSV ROW
-            // LDVariant removed
+            // STEP 10: INVENTORY CSV ROW
 
-            string[] fields = {
+            string[] inventoryFields = {
                 fileName,
                 imagePath,
                 fileSizeKB.ToString(),
@@ -237,30 +399,50 @@ class Program
                 parseStatus
             };
 
-            csvRows.Add(CreateCsvRow(fields));
+            inventoryRows.Add(
+                CreateCsvRow(inventoryFields)
+            );
         }
 
-        // STEP 6: EXPORT CSV
+        // STEP 11: EXPORT REPORTS
 
-        string reportFolder =
-            @"C:\PIMS\Reports";
+        string timestamp =
+            DateTime.Now.ToString("yyyyMMdd_HHmmss");
 
-        Directory.CreateDirectory(reportFolder);
-
-        string reportPath = Path.Combine(
+        string inventoryPath = Path.Combine(
             reportFolder,
-            "LD_Image_Inventory_" +
-            DateTime.Now.ToString("yyyyMMdd_HHmmss") +
-            ".csv"
+            "LD_Image_Inventory_" + timestamp + ".csv"
         );
 
-        File.WriteAllLines(
-            reportPath,
-            csvRows,
-            new UTF8Encoding(true)
+        string extractionPath = Path.Combine(
+            reportFolder,
+            "LD_Extraction_Log_" + timestamp + ".csv"
         );
 
-        // STEP 7: DISPLAY SUMMARY
+        try
+        {
+            File.WriteAllLines(
+                inventoryPath,
+                inventoryRows,
+                new UTF8Encoding(true)
+            );
+
+            File.WriteAllLines(
+                extractionPath,
+                extractionRows,
+                new UTF8Encoding(true)
+            );
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine();
+            Console.WriteLine("ERROR exporting reports:");
+            Console.WriteLine(ex.Message);
+            Console.ReadLine();
+            return;
+        }
+
+        // STEP 12: DISPLAY SUMMARY
 
         Console.WriteLine();
         Console.WriteLine("========== SCAN SUMMARY ==========");
@@ -272,22 +454,59 @@ class Program
         Console.WriteLine("LD unmatched: " + unmatchedCount);
         Console.WriteLine("Non-LD images: " + nonLdCount);
         Console.WriteLine("Scan errors: " + scanErrors);
-        Console.WriteLine("==================================");
 
         Console.WriteLine();
-        Console.WriteLine("CSV report saved:");
-        Console.WriteLine(reportPath);
+        Console.WriteLine("========== EXTRACTION SUMMARY ==========");
+        Console.WriteLine("Images copied: " + copiedCount);
+        Console.WriteLine("Existing files skipped: " + existingCount);
+        Console.WriteLine("Copy failed: " + copyFailedCount);
+        Console.WriteLine("========================================");
+
+        Console.WriteLine();
+        Console.WriteLine("Dataset destination:");
+        Console.WriteLine(destinationRoot);
+
+        Console.WriteLine();
+        Console.WriteLine("Inventory report:");
+        Console.WriteLine(inventoryPath);
+
+        Console.WriteLine();
+        Console.WriteLine("Extraction log:");
+        Console.WriteLine(extractionPath);
 
         Console.WriteLine();
         Console.WriteLine("Press ENTER to exit.");
         Console.ReadLine();
     }
 
+    // ADD UNPARSED LD IMAGE TO EXTRACTION LOG
+
+    static void AddSkippedExtraction(
+        List<string> rows,
+        string fileName,
+        string sourcePath,
+        long fileSizeKB,
+        string status,
+        string errorMessage)
+    {
+        string[] fields = {
+            fileName,
+            sourcePath,
+            "",
+            fileSizeKB.ToString(),
+            status,
+            errorMessage
+        };
+
+        rows.Add(CreateCsvRow(fields));
+    }
+
     // CSV ESCAPING
 
     static string CreateCsvRow(string[] fields)
     {
-        List<string> escaped = new List<string>();
+        List<string> escaped =
+            new List<string>();
 
         foreach (string field in fields)
         {
